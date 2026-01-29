@@ -28,6 +28,16 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# --- Root Endpoint ---
+@app.get("/")
+def read_root():
+    return {
+        "message": "Farmer Management System API",
+        "status": "running",
+        "docs": "/docs",
+        "version": "1.0.0"
+    }
+
 # --- Auth ---
 @app.post("/auth/register", response_model=schemas.UserResponse)
 def register(user: schemas.UserCreate, db: Session = Depends(get_db)):
