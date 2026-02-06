@@ -117,7 +117,16 @@ def create_sale(sale: schemas.SaleCreate, db: Session = Depends(get_db), current
     # if current_user.role != models.UserRole.ADMIN and db_farmer.user_id != current_user.id:
     #     raise HTTPException(status_code=403, detail="Not authorized")
     
-    return crud.create_sale(db=db, sale=sale)
+    try:
+        return crud.create_sale(db=db, sale=sale)
+    except ValueError as e:
+        error_message = str(e)
+        if "not found" in error_message:
+            raise HTTPException(status_code=404, detail=error_message)
+        elif "Insufficient stock" in error_message:
+            raise HTTPException(status_code=400, detail=error_message)
+        else:
+            raise HTTPException(status_code=400, detail=error_message)
 
 @app.get("/sales/farmer/{farmer_id}", response_model=List[schemas.SaleResponse])
 def read_sales(farmer_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
@@ -135,7 +144,13 @@ def read_advances(farmer_id: int, db: Session = Depends(get_db), current_user: m
 # --- Samples ---
 @app.post("/samples", response_model=schemas.SampleResponse)
 def create_sample(sample: schemas.SampleCreate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
-    return crud.create_sample(db=db, sample=sample)
+    result = crud.create_sample(db=db, sample=sample)
+    if result is None:
+        raise HTTPException(
+            status_code=400, 
+            detail="Cannot add sample: Farmer already has an approved sample"
+        )
+    return result
 
 @app.put("/samples/{sample_id}", response_model=schemas.SampleResponse)
 def update_sample(sample_id: int, update: schemas.SampleUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
@@ -157,7 +172,19 @@ def calculate_payment(data: schemas.PaymentCalculationRequest):
     pass 
 
 @app.post("/payments/preview_settlement")
-def preview_settlement(farmer_id: int, total_cultivation_qty: float, approved_qty: float, rate_per_kg: float, db: Session = Depends(get_db)):
+def preview_settlement(farmer_id: int, total_cultivation_qty: float, rate_per_kg: float, db: Session = Depends(get_db)):
+    # Get the approved sample for this farmer
+    approved_sample = crud.get_approved_sample_by_farmer(db, farmer_id)
+    
+    if not approved_sample:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot create settlement: Farmer has no approved sample"
+        )
+    
+    # Use approved_qty from the approved sample
+    approved_qty = approved_sample.approved_qty
+    
     # 1. Total Amount
     gross_amount = approved_qty * rate_per_kg
     
@@ -173,6 +200,9 @@ def preview_settlement(farmer_id: int, total_cultivation_qty: float, approved_qt
     
     return {
         "farmer_id": farmer_id,
+        "total_cultivation_qty": total_cultivation_qty,
+        "approved_qty": approved_qty,  # Auto-fetched from approved sample
+        "rate_per_kg": rate_per_kg,
         "gross_amount": gross_amount,
         "total_sales_deduction": total_sales,
         "total_advances_deduction": total_advances,

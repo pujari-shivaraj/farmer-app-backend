@@ -55,12 +55,44 @@ def update_stock_quantity(db: Session, stock_id: int, quantity: int):
         db.refresh(db_stock)
     return db_stock
 
+def get_stock_by_type_and_name(db: Session, item_type: str, item_name: str):
+    """Get stock items matching the given type and name, ordered by expiry date (FIFO)"""
+    return db.query(models.Stock).filter(
+        models.Stock.type == item_type,
+        models.Stock.name == item_name,
+        models.Stock.quantity > 0
+    ).order_by(models.Stock.exp_date.asc()).all()
+
 # --- Sales ---
 def create_sale(db: Session, sale: schemas.SaleCreate):
-    # Verify stock availability (Simplified: assuming manual check or just recording)
-    # In a real app we would decrement stock here, but stock model is generic by type/name.
-    # Let's assume we just record the sale for now.
+    # Find matching stock items (FIFO - earliest expiry first)
+    stock_items = get_stock_by_type_and_name(db, sale.item_type, sale.item_name)
     
+    if not stock_items:
+        raise ValueError(f"Stock item not found: {sale.item_type} - {sale.item_name}")
+    
+    # Calculate total available stock
+    total_available = sum(item.quantity for item in stock_items)
+    
+    if total_available < sale.quantity:
+        raise ValueError(f"Insufficient stock. Available: {total_available}, Requested: {sale.quantity}")
+    
+    # Deduct stock quantity (FIFO)
+    remaining_to_deduct = sale.quantity
+    for stock_item in stock_items:
+        if remaining_to_deduct <= 0:
+            break
+        
+        if stock_item.quantity >= remaining_to_deduct:
+            # This stock item has enough quantity
+            stock_item.quantity -= remaining_to_deduct
+            remaining_to_deduct = 0
+        else:
+            # Use all of this stock item and continue to next
+            remaining_to_deduct -= stock_item.quantity
+            stock_item.quantity = 0
+    
+    # Create the sale record
     db_sale = models.Sale(**sale.dict())
     db.add(db_sale)
     db.commit()
@@ -83,6 +115,16 @@ def get_advances_by_farmer(db: Session, farmer_id: int):
 
 # --- Samples ---
 def create_sample(db: Session, sample: schemas.SampleCreate):
+    # Check if farmer already has an approved sample
+    existing_approved_sample = db.query(models.Sample).filter(
+        models.Sample.farmer_id == sample.farmer_id,
+        models.Sample.status == models.SampleStatus.APPROVED
+    ).first()
+    
+    if existing_approved_sample:
+        # Return None to indicate sample cannot be created
+        return None
+    
     db_sample = models.Sample(**sample.dict())
     db.add(db_sample)
     db.commit()
@@ -100,6 +142,13 @@ def update_sample_status(db: Session, sample_id: int, update_data: schemas.Sampl
         db.commit()
         db.refresh(db_sample)
     return db_sample
+
+def get_approved_sample_by_farmer(db: Session, farmer_id: int):
+    """Get the approved sample for a farmer, if it exists."""
+    return db.query(models.Sample).filter(
+        models.Sample.farmer_id == farmer_id,
+        models.Sample.status == models.SampleStatus.APPROVED
+    ).first()
 
 # --- Payments ---
 def create_payment_settlement(db: Session, payment: schemas.PaymentSettlementCreate):
